@@ -69,31 +69,43 @@ apt-get install -y -qq \
   mousepad ristretto file-roller
 ok "XFCE4 core installed"
 
-# ── WhiteSur GTK Theme (macOS-like, stunningly beautiful) ──────────────
+# ── WhiteSur GTK Theme (macOS-like, Dark only — fast install) ──────────
+info "Installing WhiteSur GTK theme dependencies..."
+apt-get install -y -qq sassc libglib2.0-dev-bin imagemagick
+
 info "Fetching WhiteSur GTK theme from GitHub..."
 cd /tmp
 rm -rf WhiteSur-gtk-theme-master whitesur-gtk.zip
-wget -qO whitesur-gtk.zip \
-  "https://github.com/vinceliuice/WhiteSur-gtk-theme/archive/refs/heads/master.zip" \
-  && unzip -q whitesur-gtk.zip \
-  && cd WhiteSur-gtk-theme-master \
-  && bash install.sh -t all -c Dark -l 2>/dev/null \
-  && bash install.sh -t all -c Light -l 2>/dev/null \
-  && ok "WhiteSur GTK theme installed" \
-  || info "WhiteSur download failed — falling back to Arc theme (still beautiful)"
+if wget -qO whitesur-gtk.zip \
+    "https://github.com/vinceliuice/WhiteSur-gtk-theme/archive/refs/heads/master.zip"; then
+  unzip -q whitesur-gtk.zip
+  cd WhiteSur-gtk-theme-master
+  # Dark only, default blue colour, NO -l (libadwaita) flag — runs fast & safe as root
+  timeout 120 bash install.sh -c Dark 2>/dev/null \
+    && ok "WhiteSur-Dark GTK theme installed" \
+    || info "WhiteSur install timed-out/failed — Arc-Dark will be used"
+  cd /tmp
+else
+  info "WhiteSur download failed — Arc-Dark will be used"
+fi
 cd /
 
-# ── Tela Circle Icon Theme ─────────────────────────────────────────────
+# ── Tela Circle Icon Theme (dark variant only — fast) ──────────────────
 info "Fetching Tela-circle icon theme..."
 cd /tmp
 rm -rf Tela-circle-icon-theme-master tela-icons.zip
-wget -qO tela-icons.zip \
-  "https://github.com/vinceliuice/Tela-circle-icon-theme/archive/refs/heads/master.zip" \
-  && unzip -q tela-icons.zip \
-  && cd Tela-circle-icon-theme-master \
-  && bash install.sh -a 2>/dev/null \
-  && ok "Tela-circle icon theme installed" \
-  || info "Tela-circle download failed — Papirus icons will be used"
+if wget -qO tela-icons.zip \
+    "https://github.com/vinceliuice/Tela-circle-icon-theme/archive/refs/heads/master.zip"; then
+  unzip -q tela-icons.zip
+  cd Tela-circle-icon-theme-master
+  # Install only the dark variant, skip -a (all colors) — much faster
+  timeout 90 bash install.sh dark 2>/dev/null \
+    && ok "Tela-circle-dark icon theme installed" \
+    || info "Tela-circle install failed — Papirus-Dark will be used"
+  cd /tmp
+else
+  info "Tela-circle download failed — Papirus-Dark will be used"
+fi
 cd /
 
 # ── Apply XFCE4 theme config for godhyena ─────────────────────────────
@@ -296,10 +308,22 @@ systemctl start  vncserver@:1.service 2>/dev/null || \
 ok "VNC auto-start at boot enabled"
 
 # ══════════════════════════════════════════════════════════════════════
-section "Firefox (Default Browser — deb, not snap)"
+section "snapd Purge + Firefox (pure .deb via mozillateam PPA)"
 # ══════════════════════════════════════════════════════════════════════
-# Remove snap firefox if present
-snap remove firefox 2>/dev/null || true
+# Completely remove snapd — never use snap for anything
+systemctl stop snapd 2>/dev/null || true
+systemctl disable snapd 2>/dev/null || true
+apt-get purge -y -qq snapd gnome-software-plugin-snap 2>/dev/null || true
+apt-mark hold snapd 2>/dev/null || true
+rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /root/snap
+rm -rf /home/*/snap 2>/dev/null || true
+# Pin snapd to -1 so apt never pulls it in again
+tee /etc/apt/preferences.d/no-snapd > /dev/null << 'NOSNAP'
+Package: snapd
+Pin: release a=*
+Pin-Priority: -1
+NOSNAP
+ok "snapd permanently purged & blocked"
 
 # Add Mozilla Team PPA (native .deb)
 add-apt-repository -y ppa:mozillateam/ppa -q 2>/dev/null
