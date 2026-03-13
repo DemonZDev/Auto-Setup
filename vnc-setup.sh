@@ -1,0 +1,563 @@
+#!/bin/bash
+# ╔══════════════════════════════════════════════════════════════════════╗
+# ║         VNC Dev Station — Ubuntu 24.04 Auto Installer               ║
+# ║   User: godhyena | No Password | XFCE4 WhiteSur Dark Theme          ║
+# ╚══════════════════════════════════════════════════════════════════════╝
+
+# ── Colors ─────────────────────────────────────────────────────────────
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
+
+ok()  { echo -e "${GREEN}  ✔  ${1}${NC}"; }
+info(){ echo -e "${YELLOW}  ➜  ${1}${NC}"; }
+err() { echo -e "${RED}  ✘  ${1}${NC}"; exit 1; }
+section() {
+  echo -e "\n${CYAN}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${BLUE}${BOLD}  ❯  ${1}${NC}"
+  echo -e "${CYAN}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+}
+
+# ── Guard: must run as root ────────────────────────────────────────────
+[[ "$EUID" -ne 0 ]] && err "Run as root: sudo bash vnc-setup.sh"
+
+SETUP_USER="godhyena"
+VNC_DISPLAY=":1"
+VNC_GEOMETRY="1920x1080"
+VNC_PORT=5901
+
+# ══════════════════════════════════════════════════════════════════════
+section "System Update & Base Dependencies"
+# ══════════════════════════════════════════════════════════════════════
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get upgrade -y -qq
+apt-get install -y -qq \
+  curl wget gpg ca-certificates software-properties-common \
+  apt-transport-https lsb-release gnupg2 \
+  unzip zip git htop nano vim tree net-tools \
+  build-essential dbus-x11 xdg-utils xdg-user-dirs
+ok "System updated & base tools ready"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Creating User: $SETUP_USER (no password)"
+# ══════════════════════════════════════════════════════════════════════
+if ! id "$SETUP_USER" &>/dev/null; then
+  useradd -m -s /bin/bash "$SETUP_USER"
+  ok "User $SETUP_USER created"
+else
+  info "User $SETUP_USER already exists"
+fi
+passwd -d "$SETUP_USER"          # no password for login
+usermod -aG sudo,docker "$SETUP_USER" 2>/dev/null || usermod -aG sudo "$SETUP_USER"
+# allow sudo without password
+echo "$SETUP_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/$SETUP_USER
+chmod 440 /etc/sudoers.d/$SETUP_USER
+ok "$SETUP_USER: no password, passwordless sudo"
+
+# ══════════════════════════════════════════════════════════════════════
+section "XFCE4 Desktop (Lightweight & Beautiful)"
+# ══════════════════════════════════════════════════════════════════════
+apt-get install -y -qq \
+  xfce4 xfce4-goodies xfce4-terminal xfce4-whiskermenu-plugin \
+  xfce4-clipman-plugin xfce4-notifyd xfce4-power-manager \
+  xfce4-screensaver lightdm lightdm-gtk-greeter \
+  xorg x11-xserver-utils x11-utils \
+  thunar thunar-archive-plugin thunar-volman \
+  papirus-icon-theme arc-theme \
+  fonts-noto fonts-noto-color-emoji fonts-ubuntu fonts-firacode \
+  network-manager-gnome gvfs-backends \
+  mousepad ristretto file-roller
+ok "XFCE4 core installed"
+
+# ── WhiteSur GTK Theme (macOS-like, stunningly beautiful) ──────────────
+info "Fetching WhiteSur GTK theme from GitHub..."
+cd /tmp
+rm -rf WhiteSur-gtk-theme-master whitesur-gtk.zip
+wget -qO whitesur-gtk.zip \
+  "https://github.com/vinceliuice/WhiteSur-gtk-theme/archive/refs/heads/master.zip" \
+  && unzip -q whitesur-gtk.zip \
+  && cd WhiteSur-gtk-theme-master \
+  && bash install.sh -t all -c Dark -l 2>/dev/null \
+  && bash install.sh -t all -c Light -l 2>/dev/null \
+  && ok "WhiteSur GTK theme installed" \
+  || info "WhiteSur download failed — falling back to Arc theme (still beautiful)"
+cd /
+
+# ── Tela Circle Icon Theme ─────────────────────────────────────────────
+info "Fetching Tela-circle icon theme..."
+cd /tmp
+rm -rf Tela-circle-icon-theme-master tela-icons.zip
+wget -qO tela-icons.zip \
+  "https://github.com/vinceliuice/Tela-circle-icon-theme/archive/refs/heads/master.zip" \
+  && unzip -q tela-icons.zip \
+  && cd Tela-circle-icon-theme-master \
+  && bash install.sh -a 2>/dev/null \
+  && ok "Tela-circle icon theme installed" \
+  || info "Tela-circle download failed — Papirus icons will be used"
+cd /
+
+# ── Apply XFCE4 theme config for godhyena ─────────────────────────────
+mkdir -p /home/$SETUP_USER/.config/xfce4/xfconf/xfce-perchannel-xml
+
+# Determine best available theme/icons
+GTK_THEME="WhiteSur-Dark"
+ICON_THEME="Tela-circle-dark"
+# Check fallbacks
+[ ! -d "/usr/share/themes/WhiteSur-Dark" ] && GTK_THEME="Arc-Dark"
+[ ! -d "/usr/share/icons/Tela-circle-dark" ] && ICON_THEME="Papirus-Dark"
+
+cat > /home/$SETUP_USER/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="${GTK_THEME}"/>
+    <property name="IconThemeName" type="string" value="${ICON_THEME}"/>
+  </property>
+  <property name="Gtk" type="empty">
+    <property name="FontName" type="string" value="Ubuntu 11"/>
+    <property name="CursorThemeName" type="string" value="Adwaita"/>
+    <property name="CursorThemeSize" type="int" value="24"/>
+    <property name="DecorationLayout" type="string" value="close,minimize,maximize:"/>
+  </property>
+</channel>
+EOF
+
+cat > /home/$SETUP_USER/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="theme" type="string" value="${GTK_THEME}"/>
+    <property name="title_font" type="string" value="Ubuntu Bold 11"/>
+    <property name="use_compositing" type="bool" value="true"/>
+    <property name="frame_opacity" type="int" value="90"/>
+    <property name="inactive_opacity" type="int" value="85"/>
+    <property name="shadow_delta_height" type="int" value="-3"/>
+    <property name="shadow_delta_width" type="int" value="-3"/>
+    <property name="shadow_delta_x" type="int" value="0"/>
+    <property name="shadow_delta_y" type="int" value="-3"/>
+    <property name="shadow_opacity" type="int" value="50"/>
+  </property>
+</channel>
+EOF
+
+# Beautiful dark-blue desktop background
+cat > /home/$SETUP_USER/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorVNC-0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="0"/>
+          <property name="rgba1" type="array">
+            <value type="double" value="0.082353"/>
+            <value type="double" value="0.090196"/>
+            <value type="double" value="0.133333"/>
+            <value type="double" value="1.000000"/>
+          </property>
+        </property>
+      </property>
+    </property>
+  </property>
+</channel>
+EOF
+
+# Taskbar / panel config — minimal, modern
+mkdir -p /home/$SETUP_USER/.config/xfce4/panel
+cat > /home/$SETUP_USER/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"/>
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+  </property>
+  <property name="panel-1" type="empty">
+    <property name="position" type="string" value="p=6;x=0;y=0"/>
+    <property name="length" type="double" value="100"/>
+    <property name="position-locked" type="bool" value="true"/>
+    <property name="size" type="uint" value="34"/>
+    <property name="plugin-ids" type="array">
+      <value type="int" value="1"/>
+      <value type="int" value="2"/>
+      <value type="int" value="3"/>
+      <value type="int" value="4"/>
+    </property>
+    <property name="background-style" type="uint" value="1"/>
+    <property name="background-rgba" type="array">
+      <value type="double" value="0.1"/>
+      <value type="double" value="0.1"/>
+      <value type="double" value="0.15"/>
+      <value type="double" value="0.92"/>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+    <property name="plugin-1" type="string" value="whiskermenu"/>
+    <property name="plugin-2" type="string" value="tasklist"/>
+    <property name="plugin-3" type="string" value="separator">
+      <property name="expand" type="bool" value="true"/>
+      <property name="style" type="uint" value="0"/>
+    </property>
+    <property name="plugin-4" type="string" value="clock">
+      <property name="digital-format" type="string" value="%a %b %d  %H:%M"/>
+    </property>
+  </property>
+</channel>
+EOF
+
+# Whiskermenu — Applications Menu
+mkdir -p /home/$SETUP_USER/.config/xfce4/panel/whiskermenu-1.rc
+cat > /home/$SETUP_USER/.config/xfce4/panel/whiskermenu-1.rc <<'EOF'
+button-title=Apps
+show-button-title=true
+show-button-icon=false
+profile-shape=1
+launcher-show-name=true
+launcher-show-description=false
+EOF
+
+chown -R $SETUP_USER:$SETUP_USER /home/$SETUP_USER/.config
+ok "XFCE4 ${GTK_THEME} theme applied"
+
+# ══════════════════════════════════════════════════════════════════════
+section "TigerVNC Server (Port 5901, No Password)"
+# ══════════════════════════════════════════════════════════════════════
+apt-get install -y -qq tigervnc-standalone-server tigervnc-common
+
+mkdir -p /home/$SETUP_USER/.vnc
+
+# VNC config: no password, port 5901
+cat > /home/$SETUP_USER/.vnc/config <<EOF
+session=xfce
+geometry=${VNC_GEOMETRY}
+localhost=no
+SecurityTypes=None
+EOF
+
+# xstartup script
+cat > /home/$SETUP_USER/.vnc/xstartup <<'EOF'
+#!/bin/bash
+unset SESSION_MANAGER
+unset DBUS_SESSION_BUS_ADDRESS
+export XKL_XMODMAP_DISABLE=1
+export LIBGL_ALWAYS_SOFTWARE=1
+
+[ -r /etc/xprofile ] && . /etc/xprofile
+[ -r "$HOME/.xprofile" ] && . "$HOME/.xprofile"
+
+exec startxfce4
+EOF
+chmod +x /home/$SETUP_USER/.vnc/xstartup
+chown -R $SETUP_USER:$SETUP_USER /home/$SETUP_USER/.vnc
+ok "TigerVNC configured (no VNC password)"
+
+# ══════════════════════════════════════════════════════════════════════
+section "VNC Auto-Start at Boot (systemd)"
+# ══════════════════════════════════════════════════════════════════════
+cat > /etc/systemd/system/vncserver@.service <<EOF
+[Unit]
+Description=TigerVNC server — display %i — user ${SETUP_USER}
+After=syslog.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=${SETUP_USER}
+Group=${SETUP_USER}
+WorkingDirectory=/home/${SETUP_USER}
+
+Environment=HOME=/home/${SETUP_USER}
+Environment=USER=${SETUP_USER}
+Environment=DISPLAY=%i
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+
+PIDFile=/home/${SETUP_USER}/.vnc/%H%i.pid
+
+ExecStartPre=/bin/bash -c '/usr/bin/vncserver -kill %i &>/dev/null || true'
+ExecStart=/usr/bin/vncserver %i \\
+  -geometry ${VNC_GEOMETRY} \\
+  -depth 24 \\
+  -SecurityTypes None \\
+  -localhost no \\
+  -rfbport ${VNC_PORT}
+ExecStop=/bin/bash -c '/usr/bin/vncserver -kill %i || true'
+
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable vncserver@:1.service
+systemctl start  vncserver@:1.service 2>/dev/null || \
+  info "VNC service will start on next boot (or run: systemctl start vncserver@:1)"
+ok "VNC auto-start at boot enabled"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Firefox (Default Browser — deb, not snap)"
+# ══════════════════════════════════════════════════════════════════════
+# Remove snap firefox if present
+snap remove firefox 2>/dev/null || true
+
+# Add Mozilla Team PPA (native .deb)
+add-apt-repository -y ppa:mozillateam/ppa -q 2>/dev/null
+
+cat > /etc/apt/preferences.d/mozilla-firefox <<'EOF'
+Package: *
+Pin: release o=LP-PPA-mozillateam
+Pin-Priority: 1001
+EOF
+
+apt-get update -qq
+apt-get install -y -qq firefox
+# Set as default browser
+sudo -u $SETUP_USER xdg-settings set default-web-browser firefox.desktop 2>/dev/null || true
+ok "Firefox (deb) installed as default browser"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Google Chrome"
+# ══════════════════════════════════════════════════════════════════════
+wget -qO /tmp/google-chrome.deb \
+  "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
+apt-get install -y -qq /tmp/google-chrome.deb
+rm -f /tmp/google-chrome.deb
+ok "Google Chrome installed"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Antigravity IDE (Google — AI-First IDE)"
+# ══════════════════════════════════════════════════════════════════════
+curl -fsSL https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg \
+  | gpg --dearmor -o /usr/share/keyrings/google-antigravity.gpg
+
+printf '%s\n' \
+  'Types: deb' \
+  'URIs: https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/' \
+  'Suites: antigravity-debian' \
+  'Components: main' \
+  'Signed-By: /usr/share/keyrings/google-antigravity.gpg' \
+  | tee /etc/apt/sources.list.d/google-antigravity.sources > /dev/null
+
+apt-get update -qq
+apt-get install -y -qq antigravity
+ok "Antigravity IDE installed"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Windsurf IDE (Codeium)"
+# ══════════════════════════════════════════════════════════════════════
+curl -fsSL "https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/windsurf.gpg" \
+  | gpg --dearmor -o /usr/share/keyrings/windsurf-stable-archive-keyring.gpg
+
+echo "deb [signed-by=/usr/share/keyrings/windsurf-stable-archive-keyring.gpg arch=amd64] \
+https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/apt stable main" \
+  | tee /etc/apt/sources.list.d/windsurf.list > /dev/null
+
+apt-get update -qq
+apt-get install -y -qq windsurf
+ok "Windsurf IDE installed"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Docker (Latest Official)"
+# ══════════════════════════════════════════════════════════════════════
+# Remove any old versions
+apt-get remove -y -qq docker docker-engine docker.io containerd runc 2>/dev/null || true
+
+# Official install script from Docker
+curl -fsSL https://get.docker.com | bash
+
+# Add godhyena to docker group (already done above, but make sure)
+usermod -aG docker $SETUP_USER
+
+systemctl enable docker
+systemctl start docker
+
+# Docker Compose (latest via GitHub API)
+info "Installing Docker Compose (latest)..."
+COMPOSE_VER=$(curl -fsSL "https://api.github.com/repos/docker/compose/releases/latest" \
+  | grep '"tag_name"' | cut -d'"' -f4)
+COMPOSE_VER=${COMPOSE_VER:-v2.35.0}
+curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_VER}/docker-compose-linux-x86_64" \
+  -o /usr/local/bin/docker-compose
+chmod +x /usr/local/bin/docker-compose
+# Also add as Docker CLI plugin
+mkdir -p /usr/local/lib/docker/cli-plugins
+ln -sf /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+ok "Docker $(docker --version 2>/dev/null | awk '{print $3}' | tr -d ',') + Compose ${COMPOSE_VER} installed"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Java 21 (OpenJDK)"
+# ══════════════════════════════════════════════════════════════════════
+apt-get install -y -qq openjdk-21-jdk openjdk-21-jre
+update-alternatives --set java /usr/lib/jvm/java-21-openjdk-amd64/bin/java 2>/dev/null || true
+
+JAVA_HOME_PATH="/usr/lib/jvm/java-21-openjdk-amd64"
+cat >> /home/$SETUP_USER/.bashrc <<EOF
+
+# Java 21
+export JAVA_HOME=${JAVA_HOME_PATH}
+export PATH=\$JAVA_HOME/bin:\$PATH
+EOF
+cat >> /etc/environment <<EOF
+JAVA_HOME=${JAVA_HOME_PATH}
+EOF
+ok "Java $(java -version 2>&1 | head -1) installed"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Apache Maven (Latest)"
+# ══════════════════════════════════════════════════════════════════════
+# Fetch latest Maven version from Apache
+MVN_VER=$(curl -fsSL "https://api.github.com/repos/apache/maven/releases/latest" \
+  | grep '"tag_name"' | grep -oP '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+MVN_VER=${MVN_VER:-3.9.9}
+
+info "Installing Maven ${MVN_VER}..."
+wget -qO /tmp/maven.tar.gz \
+  "https://dlcdn.apache.org/maven/maven-3/${MVN_VER}/binaries/apache-maven-${MVN_VER}-bin.tar.gz" \
+  2>/dev/null || \
+wget -qO /tmp/maven.tar.gz \
+  "https://archive.apache.org/dist/maven/maven-3/${MVN_VER}/binaries/apache-maven-${MVN_VER}-bin.tar.gz"
+
+tar -xzf /tmp/maven.tar.gz -C /opt/
+ln -sfn /opt/apache-maven-${MVN_VER} /opt/maven
+rm -f /tmp/maven.tar.gz
+
+cat >> /home/$SETUP_USER/.bashrc <<'EOF'
+
+# Maven
+export MAVEN_HOME=/opt/maven
+export PATH=$MAVEN_HOME/bin:$PATH
+EOF
+ln -sfn /opt/maven/bin/mvn /usr/local/bin/mvn
+ok "Maven ${MVN_VER} installed → /opt/maven"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Gradle (Latest)"
+# ══════════════════════════════════════════════════════════════════════
+GRADLE_VER=$(curl -fsSL "https://services.gradle.org/versions/current" \
+  | python3 -c "import sys,json; print(json.load(sys.stdin)['version'])" 2>/dev/null)
+GRADLE_VER=${GRADLE_VER:-8.14}
+
+info "Installing Gradle ${GRADLE_VER}..."
+wget -qO /tmp/gradle.zip \
+  "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip"
+unzip -q /tmp/gradle.zip -d /opt/
+ln -sfn /opt/gradle-${GRADLE_VER} /opt/gradle
+rm -f /tmp/gradle.zip
+
+cat >> /home/$SETUP_USER/.bashrc <<'EOF'
+
+# Gradle
+export GRADLE_HOME=/opt/gradle
+export PATH=$GRADLE_HOME/bin:$PATH
+EOF
+ln -sfn /opt/gradle/bin/gradle /usr/local/bin/gradle
+ok "Gradle ${GRADLE_VER} installed → /opt/gradle"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Node.js 24 (LTS)"
+# ══════════════════════════════════════════════════════════════════════
+curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+apt-get install -y -qq nodejs
+npm install -g npm@latest 2>/dev/null || true
+ok "Node.js $(node -v) + npm $(npm -v) installed"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Python (Latest — 3.13 via deadsnakes PPA)"
+# ══════════════════════════════════════════════════════════════════════
+add-apt-repository -y ppa:deadsnakes/ppa -q 2>/dev/null
+apt-get update -qq
+apt-get install -y -qq \
+  python3.13 python3.13-venv python3.13-dev python3.13-distutils \
+  python3-pip python3-full
+
+# Make python3.13 the default
+update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.13 10
+update-alternatives --install /usr/bin/python  python  /usr/bin/python3.13 10
+
+# Install pip for 3.13
+curl -fsSL https://bootstrap.pypa.io/get-pip.py | python3.13 - 2>/dev/null || \
+  apt-get install -y -qq python3.13-pip 2>/dev/null || true
+
+ok "Python $(python3.13 --version 2>&1) installed"
+
+# ══════════════════════════════════════════════════════════════════════
+section "PostgreSQL 18 (Official PGDG Repository)"
+# ══════════════════════════════════════════════════════════════════════
+install -d /usr/share/postgresql-common/pgdg
+curl -fsSLo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+  https://www.postgresql.org/media/keys/ACCC4CF8.asc
+
+. /etc/os-release
+sh -c "echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main' \
+> /etc/apt/sources.list.d/pgdg.list"
+
+apt-get update -qq
+apt-get install -y -qq postgresql-18 postgresql-client-18 postgresql-contrib-18
+
+systemctl enable postgresql
+systemctl start postgresql
+
+ok "PostgreSQL 18 installed (port 5432)"
+
+# ══════════════════════════════════════════════════════════════════════
+section "OpenCode (AI Terminal Coding Agent)"
+# ══════════════════════════════════════════════════════════════════════
+npm install -g opencode-ai@latest 2>/dev/null || \
+  curl -fsSL https://opencode.ai/install | bash
+ok "OpenCode installed  →  run: opencode"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Codebuff (AI Terminal Coding Agent)"
+# ══════════════════════════════════════════════════════════════════════
+npm install -g codebuff 2>/dev/null
+ok "Codebuff installed  →  run: codebuff"
+
+# ══════════════════════════════════════════════════════════════════════
+section "Final Cleanup & Permissions"
+# ══════════════════════════════════════════════════════════════════════
+apt-get autoremove -y -qq
+apt-get autoclean -qq
+chown -R $SETUP_USER:$SETUP_USER /home/$SETUP_USER/
+
+# Ensure docker group exists for godhyena
+usermod -aG docker $SETUP_USER 2>/dev/null || true
+
+# ── Restart VNC now ────────────────────────────────────────────────────
+systemctl restart vncserver@:1.service 2>/dev/null || \
+  sudo -u $SETUP_USER bash -c "vncserver :1 -geometry ${VNC_GEOMETRY} -depth 24 -SecurityTypes None -localhost no -rfbport ${VNC_PORT} 2>/dev/null" || true
+
+# ══════════════════════════════════════════════════════════════════════
+#  DONE  ★  Summary
+# ══════════════════════════════════════════════════════════════════════
+echo ""
+echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════════════════════╗${NC}"
+echo -e "${GREEN}${BOLD}║        🚀  VNC Dev Station — Installation Complete!         ║${NC}"
+echo -e "${CYAN}${BOLD}╠══════════════════════════════════════════════════════════════╣${NC}"
+echo -e "${BOLD}║                                                              ║${NC}"
+echo -e "${BOLD}║  🖥  Desktop   : XFCE4  •  ${GTK_THEME}               ║${NC}"
+echo -e "${BOLD}║  👤  User      : ${SETUP_USER}  •  No password                  ║${NC}"
+echo -e "${BOLD}║  🔌  VNC Port  : ${VNC_PORT}  •  No VNC password                 ║${NC}"
+echo -e "${BOLD}║  🌐  Connect   : vncviewer <YOUR_IP>:${VNC_PORT}              ║${NC}"
+echo -e "${BOLD}║                                                              ║${NC}"
+echo -e "${CYAN}${BOLD}╠══════════════════════════════════════════════════════════════╣${NC}"
+echo -e "${BOLD}║  Installed Software                                          ║${NC}"
+echo -e "${CYAN}${BOLD}╠══════════════════════════════════════════════════════════════╣${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Antigravity IDE (Google)  •  antigravity                ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Windsurf IDE (Codeium)    •  windsurf                   ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Google Chrome + Firefox (default)                       ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Docker latest + Compose                                 ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  PostgreSQL 18             •  port 5432                  ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Node.js 24 + npm                                        ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Python 3.13 (latest)                                    ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Java 21 (OpenJDK)                                       ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Maven latest              •  mvn                        ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Gradle latest             •  gradle                     ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  OpenCode CLI              •  opencode                   ║${NC}"
+echo -e "${GREEN}${BOLD}║  ✔  Codebuff CLI              •  codebuff                   ║${NC}"
+echo -e "${CYAN}${BOLD}╠══════════════════════════════════════════════════════════════╣${NC}"
+echo -e "${YELLOW}${BOLD}║  📌  Firewall: Allow port ${VNC_PORT} for VNC access              ║${NC}"
+echo -e "${YELLOW}${BOLD}║      sudo ufw allow ${VNC_PORT}/tcp                              ║${NC}"
+echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════════════════════╝${NC}"
+echo ""
